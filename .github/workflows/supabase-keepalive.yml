@@ -2,7 +2,8 @@ name: Mantener Supabase activo
 
 # Supabase pausa los proyectos del plan free después de ~7 días con poca actividad
 # (pasó en septiembre 2026 y la app quedó sin datos). Una consulta diaria de solo
-# lectura lo mantiene activo. Si la base no responde, el workflow falla y GitHub avisa por mail.
+# lectura lo mantiene activo. Si la base no responde, el workflow falla y GitHub avisa por mail
+# con el motivo y qué hacer (ojo: en noviembre 2026 se pausó igual, con el ping andando).
 on:
   schedule:
     - cron: "17 12 * * *" # todos los días, 9:17 hora Argentina
@@ -24,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: config.js
           sparse-checkout-cone-mode: false
@@ -34,7 +35,18 @@ jobs:
         run: |
           URL=$(grep -oE 'https://[a-z0-9]+\.supabase\.co' config.js)
           KEY=$(grep -oE 'sb_publishable_[A-Za-z0-9_-]+' config.js)
+          PANEL="https://supabase.com/dashboard/project/${URL#https://}"
+          PANEL="${PANEL%.supabase.co}"
           CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
-            "$URL/rest/v1/pozos?select=id&limit=1" -H "apikey: $KEY")
-          echo "Supabase respondió HTTP $CODE"
-          test "$CODE" = "200"
+            "$URL/rest/v1/pozos?select=id&limit=1" -H "apikey: $KEY") || CODE="sin respuesta"
+          if [ "$CODE" = "200" ]; then
+            echo "Supabase respondió HTTP 200"
+            exit 0
+          fi
+          # el aviso sale en el mail de GitHub: que diga qué pasó y qué hacer
+          if ! getent hosts "${URL#https://}" > /dev/null; then
+            echo "::error title=Supabase pausado: la app no carga datos::El dominio del proyecto no existe, lo que pasa cuando Supabase lo pausa. Entrá a $PANEL y tocá 'Resume project' (es gratis, no 'Upgrade to Pro')."
+          else
+            echo "::error title=Supabase no responde::Respondió: $CODE. Revisá el proyecto en $PANEL"
+          fi
+          exit 1
